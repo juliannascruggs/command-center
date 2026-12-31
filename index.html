@@ -101,6 +101,7 @@ details summary:before{content:"▸ ";color:var(--faint)}details[open] summary:b
   <button style="width:100%;padding:12px;border:0;border-radius:10px;background:#a882ff;color:#1a1033;font-weight:700;font-size:16px">Open</button>
   <div id="le" style="color:#f19aa1;font-size:14px;margin-top:12px;min-height:20px"></div>
  </form>
+ <div id="lw" role="status" style="display:none;width:100%;max-width:340px;text-align:center"><p id="lwt" style="font-size:17px"></p><button id="lwb" type="button" style="display:none;width:100%;padding:12px;border:0;border-radius:10px;background:#a882ff;color:#1a1033;font-weight:700;font-size:16px">Try again</button></div>
 </div>
 <script>
 let CC_SECRET="";
@@ -108,12 +109,26 @@ const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 async function decryptWith(pw,E){const k0=await crypto.subtle.importKey('raw',new TextEncoder().encode(pw),'PBKDF2',false,['deriveKey']);
  const k=await crypto.subtle.deriveKey({name:'PBKDF2',salt:b64(E.salt),iterations:E.iter,hash:'SHA-256'},k0,{name:'AES-GCM',length:256},false,['decrypt']);
  const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64(E.iv)},k,b64(E.ct));return JSON.parse(new TextDecoder().decode(pt))}
-function loadLocked(){return fetch('data.enc.json?'+Date.now()).then(r=>r.json()).then(E=>new Promise((res)=>{
- const L=document.getElementById('lock'),f=document.getElementById('lf'),p=document.getElementById('lp'),er=document.getElementById('le');
- const tryPw=async(pw,saved)=>{try{const d=await decryptWith(pw,E);CC_SECRET=pw;if(document.getElementById('lr').checked||saved)localStorage.setItem('cc_pw',pw);L.remove();res(d)}
-   catch(e){if(saved){localStorage.removeItem('cc_pw')}else{er.textContent='That password didn’t work.';p.select()}}};
- const sv=localStorage.getItem('cc_pw');if(sv)tryPw(sv,true);
- f.onsubmit=e=>{e.preventDefault();er.textContent='Opening…';tryPw(p.value,false)};}))}
+// Only a password that does not open the data brings the password box back. A failed download retries, then says so.
+function loadLocked(){const el=i=>document.getElementById(i),L=el('lock'),f=el('lf'),p=el('lp'),er=el('le'),w=el('lw'),wt=el('lwt'),again=el('lwb');
+ const kept=()=>{try{return localStorage.getItem('cc_pw')}catch(e){return null}};
+ const get=async()=>{for(let n=1;;n++){try{const c=new AbortController(),late=setTimeout(()=>c.abort(),30000);try{const r=await fetch('data.enc.json?'+Date.now(),{signal:c.signal});if(r.status!==200)throw new Error('HTTP '+r.status);const E=await r.json();if(!E.ct)throw new Error('incomplete');return E}finally{clearTimeout(late)}}
+  catch(e){if(n===4||e.name==='AbortError')throw e;await new Promise(r=>setTimeout(r,600*n))}}};
+ return new Promise(res=>{
+ const go=f.querySelector('button'),unlock=async pw=>{const d=await decryptWith(pw,E);CC_SECRET=pw;return d};
+ const tryPw=async(pw,saved)=>{let data;go.disabled=true;
+   try{try{data=await unlock(pw)}catch(_){E=await get();data=await unlock(pw)}}
+   catch(e){if(e.name!=='OperationError'){if(saved)throw e;er.textContent='Command Center couldn’t load just now. Try again.'}
+    else if(saved){try{if(kept()===pw)localStorage.removeItem('cc_pw')}catch(_){}}else{er.textContent='That password didn’t work.';p.select()}return false}
+   finally{go.disabled=false}
+   try{if(el('lr').checked||saved)localStorage.setItem('cc_pw',pw)}catch(_){}
+   L.remove();res(data);return true};
+ let E;
+ const start=async()=>{f.style.display='none';w.style.display='';again.style.display='none';wt.textContent='Opening…';
+  let sv;try{E=await get();sv=kept();if(sv&&await tryPw(sv,true))return}catch(e){wt.textContent=(kept()?'You’re still signed in. ':'')+'Command Center couldn’t load just now.';again.style.display='';return}
+  w.style.display='none';f.style.display='';
+  f.onsubmit=e=>{e.preventDefault();er.textContent='Opening…';tryPw(p.value,false)}};
+ again.onclick=start;start()})}
 </script>
 <div class="top">
   <div class="brand">Command Center<small id="fresh">Loading…</small></div>
