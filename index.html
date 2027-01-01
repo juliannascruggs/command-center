@@ -162,20 +162,20 @@ function compassify(text){const c=(D.briefing&&D.briefing.compass)||{};let t=esc
 
 
 // Shared follow-up chat: textContent only for all private messages.
-let aceItem=null,aceGeneration=0,acePending=false,fuDirty=false,aceDrafts={};
+let aceItem=null,aceGeneration=0,acePending=false,fuDirty=false,aceDrafts={},aceTyped=0;
 function acePanel(){
  let panel=document.getElementById('ace-panel');if(panel)return panel;
  panel=document.createElement('section');panel.id='ace-panel';panel.setAttribute('role','dialog');panel.setAttribute('aria-label','Work on this follow-up with Ace');panel.hidden=true;
  panel.innerHTML='<header><strong id="ace-title"></strong><button type="button" id="ace-close" aria-label="Close chat">Close</button></header><div id="ace-messages" aria-live="polite"></div><p id="ace-status" role="status"></p><form id="ace-form"><label for="ace-input">Message Ace</label><textarea id="ace-input" maxlength="8000" rows="3" placeholder="Help me work on this follow-up…" required></textarea><button id="ace-send" type="submit">Send</button></form><small>Ace will show you a draft and wait for your yes before sending anything.</small>';
  document.body.appendChild(panel);
  document.getElementById('ace-close').onclick=()=>{panel.hidden=true;aceGeneration++;aceItem=null};
- document.getElementById('ace-input').oninput=e=>{if(aceItem)aceDrafts[aceItem]=e.target.value};
+ document.getElementById('ace-input').oninput=e=>{if(aceItem){aceDrafts[aceItem]=e.target.value;aceTyped++;fuLater()}};
  document.getElementById('ace-form').onsubmit=async e=>{
   e.preventDefault();if(acePending)return;
   const input=document.getElementById('ace-input'),text=input.value.trim();if(!text)return;
-  const generation=aceGeneration,pid=aceItem;
+  const generation=aceGeneration,pid=aceItem,typed=aceTyped;
   aceWorking(true);aceStatus('Sending…');
-  try{const r=await sharedRequest('/chat','POST',{item:pid,message:text});if((aceDrafts[pid]||'').trim()===text)delete aceDrafts[pid];if(generation===aceGeneration)input.value='';await aceHistory(pid,generation).catch(()=>{});acePoll(r.job,pid,generation)}
+  try{const r=await sharedRequest('/chat','POST',{item:pid,message:text});if(typed===aceTyped&&(aceDrafts[pid]||'').trim()===text){delete aceDrafts[pid];fuLater()}if(generation===aceGeneration)input.value='';await aceHistory(pid,generation).catch(()=>{});acePoll(r.job,pid,generation)}
   catch(e){if(generation===aceGeneration){aceWorking(false);aceStatus(e.message+' Your message is still in the box.')}}
  };
  return panel;
@@ -199,7 +199,7 @@ async function acePoll(job,pid,generation){
   await aceHistory(pid,generation);if(generation!==aceGeneration)return;
   aceWorking(false);aceStatus(r.state==='done'?'Reply saved.':'Ace could not finish. You can try again.');
   // Never overwrite notes she has typed but not yet saved.
-  if(!fuDirty){await sharedLoad();await renderPrivateFollowups()}else if(!document.querySelector('#fu-state button')){document.getElementById('fu-state').textContent=' Ace replied. Save your edits before refreshing the list.'}
+  if(!fuDirty){await sharedLoad();await renderPrivateFollowups()}else if(!document.querySelector('#fu-state button')&&!/was: “|changed in two places/.test(document.getElementById('fu-state').textContent)){document.getElementById('fu-state').textContent=' Ace replied. Save your edits before refreshing the list.'}
  }catch(e){if(generation!==aceGeneration)return;aceWorking(false);aceStatus('Could not check Ace’s reply. '+e.message+' Close and reopen this chat to reconnect.')}
 }
 async function openAceChat(pid){
@@ -215,8 +215,8 @@ function attachAceButtons(){
 }
 
 const SHARED_ENDPOINT="https://juliannas-mac-mini.tail6a2ec1.ts.net:8443/followups-api";
-let privateFollowups=null,sharedRevision=null,sharedToken=null,fuTried=[],fuSaving=false,fuBase=[],fuKey=null,fuTouches=0,fuKept=0,fuKeeping=false,fuTimer=null;
-const FU_DRAFT='cc_followups_draft_',fuTab=FU_DRAFT+crypto.randomUUID();
+let privateFollowups=null,sharedRevision=null,sharedToken=null,fuTried=[],fuSaving=false,fuBase=[],fuKey=null,fuTouches=0,fuKept=0,fuKeeping=null,fuTimer=null,fuFrom=new Set(),fuFromAt=-1;
+const FU_DRAFT='cc_followups_draft_',fuTab=FU_DRAFT+crypto.randomUUID(),ACE_DRAFT='cc_ace_draft_',aceTab=ACE_DRAFT+crypto.randomUUID();
 const fuSay=text=>{document.getElementById('fu-state').textContent=text};
 
 // One call to the save service. Every call has a time limit. Only calls that change nothing are repeated by themselves.
@@ -247,7 +247,7 @@ async function sharedRequest(path,method='GET',data){
 function fuTake(result){privateFollowups=result.data;sharedRevision=result.revision;fuBase=JSON.parse(JSON.stringify(result.data.items))}
 async function sharedLoad(){
  const before=sharedRevision,result=await sharedRequest('/followups');
- if(privateFollowups&&(fuDirty||sharedRevision!==before))return;
+ if(privateFollowups&&(fuDirty||fuSaving||sharedRevision!==before))return;
  if(!Array.isArray(result.data?.items))throw new Error('The list came back damaged.');
  fuTake(result);
 }
@@ -255,44 +255,71 @@ async function sharedLoad(){
 // Her unsaved edits: each changed record, as it was and as it is now.
 const fuSame=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 function fuEdits(){
- const by=list=>new Map(list.map(x=>[x.id,x])),was=by(fuBase),tried=fuTried.map(by);
- return (privateFollowups?.items||[]).filter(x=>!fuSame(x,was.get(x.id))||tried.some(t=>t.has(x.id)&&!fuSame(x,t.get(x.id)))).map(x=>({was:was.get(x.id)||null,sent:tried.map(t=>t.get(x.id)).filter(Boolean),now:x}));
+ const by=list=>new Map(list.map(x=>[x.id,x])),was=by(fuBase),tried=fuTried.map(t=>by(t.items));
+ return (privateFollowups?.items||[]).filter(x=>!fuSame(x,was.get(x.id))||tried.some(t=>t.has(x.id)&&!fuSame(x,t.get(x.id)))).map(x=>({was:was.get(x.id)||null,sent:tried.map(t=>t.get(x.id)).filter(Boolean),now:x,rev:sharedRevision}));
 }
 // Put her edits into a newer list. If both sides wrote notes on the same person, both texts stay.
 function fuMerge(items,edits){
- const check=[];
+ const check=[],swapped=[];
  for(const {was,sent,now} of edits){
   const theirs=items.find(x=>x.id===now.id);if(!theirs){items.push({...now});continue}
   for(const k of Object.keys(now)){
    const mine=[was?.[k],...(sent||[]).map(x=>x[k])];if(mine.every(v=>fuSame(now[k],v))||fuSame(now[k],theirs[k]))continue;
-   if(k!=='notes'||mine.some(v=>fuSame(theirs[k],v)))theirs[k]=now[k];
+   if(k!=='notes'||mine.some(v=>fuSame(theirs[k],v))){
+    // The list holds the same words as an unconfirmed save. They may be hers or typed separately somewhere else, so say what was replaced.
+    if(k==='notes'&&theirs[k]&&(!fuSame(theirs[k],was?.[k])||mine.slice(1).some(v=>fuSame(theirs[k],v))))swapped.push(now.name+' (was: “'+theirs[k]+'”)');
+    theirs[k]=now[k];
+   }
    else{if((now[k]||'').includes(theirs[k]||''))theirs[k]=now[k];else if(!theirs[k].includes(now[k]||''))theirs[k]+='\n\n'+now[k];check.push(now.name)}
   }
  }
- return check.length?' The notes for '+check.join(', ')+' were changed in two places. Nothing was removed, so please check them.':'';
+ return (check.length?' The notes for '+check.join(', ')+' were changed in two places. Nothing was removed, so please check them.':'')+(swapped.length?' Your latest notes replaced the ones in the list for '+swapped.join(', ')+'.':'');
 }
 
 // Unsaved edits are also kept on this device, locked with her password, one copy per open tab.
-function fuTouched(){fuDirty=true;fuTouches++;if(!fuTimer)fuTimer=setTimeout(()=>{fuTimer=null;fuKeep()},400)}
-async function fuKeep(){
- if(fuKeeping)return;fuKeeping=true;
- try{while(fuKept!==fuTouches){const n=fuTouches,edits=fuEdits();if(edits.length){const text=JSON.stringify(await sealFollowups(edits));localStorage.setItem(fuTab,text)}else localStorage.removeItem(fuTab);fuKept=n}}
- catch(e){/* no room or storage is off: leaving the page then warns first */}
- finally{fuKeeping=false}
+const aceUnsent=()=>Object.entries(aceDrafts).filter(([,text])=>text.trim());
+function fuTouched(){fuDirty=true;fuLater()}
+function fuLater(){fuTouches++;if(!fuTimer)fuTimer=setTimeout(()=>{fuTimer=null;fuKeep()},150)}
+function fuNoRoom(on){
+ let p=document.getElementById('fu-noroom');
+ if(on&&!p){p=document.createElement('p');p.id='fu-noroom';p.setAttribute('role','status');p.textContent='This browser can’t keep a copy of your unsaved text. Save before you leave this page.';document.getElementById('fu-state').after(p)}
+ if(p)p.hidden=!on||!(fuDirty||aceUnsent().length);
+}
+function fuKeep(){return fuKeeping||(fuKeeping=fuKeepNow())}
+async function fuKeepNow(){
+ await null;
+ try{while(fuKept!==fuTouches){const n=fuTouches;let full=null;
+  // Kept apart, so a note too big to store cannot stop a message from being kept.
+  for(const [name,list] of [[fuTab,fuEdits()],[aceTab,aceUnsent()]])try{if(list.length){const text=JSON.stringify(await sealFollowups(list));localStorage.setItem(name,text)}else localStorage.removeItem(name)}catch(e){full=e}
+  if(full)throw full;fuKept=n}fuNoRoom(false)}
+ catch(e){fuNoRoom(true)/* leaving the page also warns first */}
+ finally{fuKeeping=null}
 }
 async function fuRestore(){
- const used=[];let locked=false,names=[],both='';
- try{names=Object.keys(localStorage).filter(k=>k.startsWith(FU_DRAFT)&&k!==fuTab)}catch(e){return ''}
- for(const k of names){const text=localStorage.getItem(k);try{both+=fuMerge(privateFollowups.items,await decryptWith(CC_SECRET,JSON.parse(text)));used.push([k,text])}catch(e){locked=true}}
+ const used=[];let locked=false,names=[],chats=[],both='';
+ try{names=Object.keys(localStorage).filter(k=>k.startsWith(FU_DRAFT)&&k!==fuTab);chats=Object.keys(localStorage).filter(k=>k.startsWith(ACE_DRAFT)&&k!==aceTab)}catch(e){return ''}
+ for(const k of names){const text=localStorage.getItem(k);try{
+  const edits=await decryptWith(CC_SECRET,JSON.parse(text));both+=fuMerge(privateFollowups.items,edits);used.push([k,text]);
+  // The list has not moved since a save went out unanswered, so that save can still land. Keep her later change until it is saved.
+  for(const e of edits)if(e.rev===sharedRevision)for(const x of e.sent||[])fuTried.push({id:null,items:[x]});
+ }catch(e){locked=true}}
+ for(const k of chats){const text=localStorage.getItem(k);try{
+  for(const [id,words] of await decryptWith(CC_SECRET,JSON.parse(text))){const have=aceDrafts[id]||'';aceDrafts[id]=!have||have===words?words:have+'\n\n'+words}
+  used.push([k,text]);
+ }catch(e){locked=true}}
  const back=fuEdits().length>0;
- if(used.length){fuDirty=back;fuTouches++;await fuKeep();if(fuKept===fuTouches)used.forEach(([k,text])=>{if(localStorage.getItem(k)===text)localStorage.removeItem(k)})}
- return (back?' Your unsaved edits from last time are back. Press Save shared edits to keep them.':'')+both+(locked?' Some older unsaved edits on this device are locked with an earlier password. They are still here.':'');
+ const waiting=aceUnsent().map(([id])=>privateFollowups.items.find(x=>x.id===id)?.name||'someone no longer listed');
+ if(used.length){fuDirty=back;fuTouches++;await fuKeep();if(fuKept===fuTouches){fuFrom=new Set(used.map(([k])=>k));fuFromAt=fuTouches}if(fuKept===fuTouches)used.forEach(([k,text])=>{if(localStorage.getItem(k)===text)localStorage.removeItem(k)})}
+ return (back?' Your unsaved edits from last time are back. Press Save shared edits to keep them.':'')+both+(waiting.length?' You have an unsent message to Ace about '+waiting.join(', ')+'.':'')+(locked?' Some older unsaved edits on this device are locked with an earlier password. They are still here.':'');
 }
 document.addEventListener('input',e=>{if(e.target.closest('#private-followups'))fuTouched()});
 document.addEventListener('change',e=>{if(e.target.closest('#private-followups'))fuTouched()});
-addEventListener('storage',e=>{if(e.key===fuTab&&!e.newValue&&fuDirty)fuTouched()});
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&fuDirty)fuKeep()});
-addEventListener('beforeunload',e=>{if((fuDirty&&fuKept!==fuTouches)||Object.values(aceDrafts).some(x=>x.trim())){e.preventDefault();e.returnValue=''}});
+// A tab that is still open writes its own copy again. Until something is typed here, this tab's copy is only a duplicate that would go stale.
+addEventListener('storage',e=>{
+ if(e.newValue&&fuFrom.delete(e.key)&&!fuFrom.size&&fuFromAt===fuTouches){localStorage.removeItem(fuTab);localStorage.removeItem(aceTab)}
+ if(e.key===fuTab&&!e.newValue&&fuDirty)fuTouched();if(e.key===aceTab&&!e.newValue&&aceUnsent().length)fuLater()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&(fuDirty||aceUnsent().length))fuKeep()});
+addEventListener('beforeunload',e=>{if((fuDirty||aceUnsent().length)&&fuKept!==fuTouches){e.preventDefault();e.returnValue=''}});
 
 async function sealFollowups(value){
  if(fuKey?.secret!==CC_SECRET){
@@ -335,12 +362,15 @@ async function saveFollowups(){
  const long=privateFollowups.items.find(x=>['name','what','notes','context','phone'].some(k=>(x[k]||'').length>20000));
  if(long){fuSay(' Not saved: the text for '+long.name+' is over 20,000 characters. Shorten it, then save again.');return}
  if(fuSaving)return;fuSaving=true;
- const button=document.getElementById('fu-save'),sent=JSON.stringify(privateFollowups);button.disabled=true;
+ const button=document.getElementById('fu-save'),sent=JSON.stringify(privateFollowups);let rev=sharedRevision;button.disabled=true;
  try{
   fuSay(' Saving to shared list…');
-  // The last save's answer was lost: find out whether it had arrived.
-  if(fuTried.length){const now=await sharedRequest('/followups'),hit=fuTried.find(was=>now.data.items.length===was.length&&was.every((x,i)=>Object.keys(x).every(k=>fuSame(x[k],now.data.items[i][k]))));if(hit){sharedRevision=now.revision;fuBase=hit;fuTried=[]}}
-  fuTried.push(JSON.parse(sent).items);const result=await sharedRequest('/followups','PUT',{data:JSON.parse(sent),revision:sharedRevision});fuTried=[];
+  // The last save's answer was lost: find out whether it had arrived. Only its own id proves that; the same words may be someone else's.
+  if(fuTried.length){const now=await sharedRequest('/followups'),hit=fuTried.find(({id,items:was})=>id&&id===now.data.saveId&&now.data.items.length===was.length&&was.every((x,i)=>Object.keys(x).every(k=>fuSame(x[k],now.data.items[i][k]))));if(hit){rev=sharedRevision=now.revision;fuBase=hit.items;fuTried=[]}}
+  const id=crypto.randomUUID();fuTried.push({id,items:JSON.parse(sent).items});
+  // Written down before it goes out, so a reload knows this save may still land.
+  fuTouches++;await fuKeep();
+  const result=await sharedRequest('/followups','PUT',{data:{...JSON.parse(sent),saveId:id},revision:rev});fuTried=[];
   // The list is not redrawn, so the cursor stays where she is typing.
   sharedRevision=result.revision;fuBase=JSON.parse(sent).items;fuDirty=fuEdits().length>0;fuTouches++;fuKeep();fuCount();
   fuSay(fuDirty?' Saved. What you typed after pressing Save is not saved yet: press Save again.':' Saved to shared list · Ace can read these edits');
